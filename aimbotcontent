@@ -1,0 +1,647 @@
+-- CameraLockGUI.lua
+-- Toggleable GUI with draggable frames and camera head-lock feature
+-- Place in StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ============================================================
+--  STATE
+-- ============================================================
+local targetPlayer = nil
+local cameraLocked = false
+local cameraConnection = nil
+
+-- ============================================================
+--  GUI SETUP
+-- ============================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "CameraLockGUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ── Helper: make any frame draggable ─────────────────────────
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging, dragInput, dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging  = true
+            dragStart = input.Position
+            startPos  = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- ── Toggle Button (always-visible, draggable) ────────────────
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Name       = "ToggleButton"
+ToggleButton.Size       = UDim2.new(0, 44, 0, 44)
+ToggleButton.Position   = UDim2.new(0, 20, 0.5, -22)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+ToggleButton.TextColor3       = Color3.fromRGB(255, 255, 255)
+ToggleButton.Text             = "🎯"
+ToggleButton.TextSize         = 20
+ToggleButton.Font             = Enum.Font.GothamBold
+ToggleButton.ZIndex           = 10
+ToggleButton.Parent           = ScreenGui
+
+local tbCorner = Instance.new("UICorner")
+tbCorner.CornerRadius = UDim.new(0, 10)
+tbCorner.Parent = ToggleButton
+
+local tbStroke = Instance.new("UIStroke")
+tbStroke.Color     = Color3.fromRGB(100, 120, 255)
+tbStroke.Thickness = 1.5
+tbStroke.Parent    = ToggleButton
+
+makeDraggable(ToggleButton)
+
+-- ── Main GUI Frame ────────────────────────────────────────────
+local MainFrame = Instance.new("Frame")
+MainFrame.Name            = "MainFrame"
+MainFrame.Size            = UDim2.new(0, 300, 0, 340)
+MainFrame.Position        = UDim2.new(0.5, -150, 0.5, -170)
+MainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 22)
+MainFrame.BorderSizePixel  = 0
+MainFrame.ClipsDescendants = true
+MainFrame.Visible          = false
+MainFrame.ZIndex           = 5
+MainFrame.Parent           = ScreenGui
+
+local mfCorner = Instance.new("UICorner")
+mfCorner.CornerRadius = UDim.new(0, 12)
+mfCorner.Parent = MainFrame
+
+local mfStroke = Instance.new("UIStroke")
+mfStroke.Color     = Color3.fromRGB(80, 100, 255)
+mfStroke.Thickness = 1.5
+mfStroke.Parent    = MainFrame
+
+-- Gradient on the frame
+local mfGradient = Instance.new("UIGradient")
+mfGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0,   Color3.fromRGB(18, 18, 32)),
+    ColorSequenceKeypoint.new(1,   Color3.fromRGB(10, 10, 20)),
+})
+mfGradient.Rotation = 135
+mfGradient.Parent = MainFrame
+
+-- Title bar (also the drag handle)
+local TitleBar = Instance.new("Frame")
+TitleBar.Name             = "TitleBar"
+TitleBar.Size             = UDim2.new(1, 0, 0, 38)
+TitleBar.BackgroundColor3 = Color3.fromRGB(25, 25, 45)
+TitleBar.BorderSizePixel  = 0
+TitleBar.ZIndex           = 6
+TitleBar.Parent           = MainFrame
+
+local tbCorner2 = Instance.new("UICorner")
+tbCorner2.CornerRadius = UDim.new(0, 12)
+tbCorner2.Parent = TitleBar
+
+-- fix bottom corners of title bar
+local tbFix = Instance.new("Frame")
+tbFix.Size             = UDim2.new(1, 0, 0, 12)
+tbFix.Position         = UDim2.new(0, 0, 1, -12)
+tbFix.BackgroundColor3 = Color3.fromRGB(25, 25, 45)
+tbFix.BorderSizePixel  = 0
+tbFix.ZIndex           = 6
+tbFix.Parent           = TitleBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size      = UDim2.new(1, -40, 1, 0)
+TitleLabel.Position  = UDim2.new(0, 12, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text      = "🎯  Camera Lock"
+TitleLabel.TextColor3 = Color3.fromRGB(200, 210, 255)
+TitleLabel.TextSize  = 14
+TitleLabel.Font      = Enum.Font.GothamBold
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.ZIndex    = 7
+TitleLabel.Parent    = TitleBar
+
+-- Close button inside title bar
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size     = UDim2.new(0, 26, 0, 26)
+CloseBtn.Position = UDim2.new(1, -32, 0.5, -13)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+CloseBtn.Text      = "✕"
+CloseBtn.TextColor3 = Color3.fromRGB(255,255,255)
+CloseBtn.TextSize  = 12
+CloseBtn.Font      = Enum.Font.GothamBold
+CloseBtn.ZIndex    = 8
+CloseBtn.Parent    = TitleBar
+
+local cbCorner = Instance.new("UICorner")
+cbCorner.CornerRadius = UDim.new(0, 6)
+cbCorner.Parent = CloseBtn
+
+makeDraggable(MainFrame, TitleBar)
+
+-- ── Content area ──────────────────────────────────────────────
+local Content = Instance.new("Frame")
+Content.Name             = "Content"
+Content.Size             = UDim2.new(1, -24, 1, -54)
+Content.Position         = UDim2.new(0, 12, 0, 46)
+Content.BackgroundTransparency = 1
+Content.ZIndex           = 6
+Content.Parent           = MainFrame
+
+local contentLayout = Instance.new("UIListLayout")
+contentLayout.SortOrder  = Enum.SortOrder.LayoutOrder
+contentLayout.Padding    = UDim.new(0, 10)
+contentLayout.Parent     = Content
+
+-- ── Section label helper ──────────────────────────────────────
+local function makeLabel(text, parent, order)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size      = UDim2.new(1, 0, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Text      = text
+    lbl.TextColor3 = Color3.fromRGB(120, 130, 200)
+    lbl.TextSize  = 11
+    lbl.Font      = Enum.Font.GothamBold
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.LayoutOrder = order
+    lbl.ZIndex    = 7
+    lbl.Parent    = parent
+    return lbl
+end
+
+-- ── Username input row ────────────────────────────────────────
+makeLabel("TARGET PLAYER", Content, 1)
+
+local InputRow = Instance.new("Frame")
+InputRow.Name             = "InputRow"
+InputRow.Size             = UDim2.new(1, 0, 0, 36)
+InputRow.BackgroundTransparency = 1
+InputRow.LayoutOrder      = 2
+InputRow.ZIndex           = 6
+InputRow.Parent           = Content
+
+local UsernameBox = Instance.new("TextBox")
+UsernameBox.Name          = "UsernameBox"
+UsernameBox.Size          = UDim2.new(1, -90, 1, 0)
+UsernameBox.BackgroundColor3 = Color3.fromRGB(24, 24, 40)
+UsernameBox.TextColor3    = Color3.fromRGB(220, 220, 255)
+UsernameBox.PlaceholderText = "Enter username..."
+UsernameBox.PlaceholderColor3 = Color3.fromRGB(80, 80, 110)
+UsernameBox.Text          = ""
+UsernameBox.TextSize      = 13
+UsernameBox.Font          = Enum.Font.Gotham
+UsernameBox.ClearTextOnFocus = false
+UsernameBox.ZIndex        = 7
+UsernameBox.Parent        = InputRow
+
+local ubCorner = Instance.new("UICorner")
+ubCorner.CornerRadius = UDim.new(0, 8)
+ubCorner.Parent = UsernameBox
+
+local ubStroke = Instance.new("UIStroke")
+ubStroke.Color     = Color3.fromRGB(60, 65, 120)
+ubStroke.Thickness = 1
+ubStroke.Parent    = UsernameBox
+
+local ubPad = Instance.new("UIPadding")
+ubPad.PaddingLeft = UDim.new(0, 8)
+ubPad.Parent = UsernameBox
+
+local SelectListBtn = Instance.new("TextButton")
+SelectListBtn.Name          = "SelectListBtn"
+SelectListBtn.Size          = UDim2.new(0, 82, 1, 0)
+SelectListBtn.Position      = UDim2.new(1, -82, 0, 0)
+SelectListBtn.BackgroundColor3 = Color3.fromRGB(60, 80, 200)
+SelectListBtn.TextColor3    = Color3.fromRGB(255, 255, 255)
+SelectListBtn.Text          = "👥 Players"
+SelectListBtn.TextSize      = 12
+SelectListBtn.Font          = Enum.Font.GothamBold
+SelectListBtn.ZIndex        = 7
+SelectListBtn.Parent        = InputRow
+
+local slbCorner = Instance.new("UICorner")
+slbCorner.CornerRadius = UDim.new(0, 8)
+slbCorner.Parent = SelectListBtn
+
+-- ── Status label ──────────────────────────────────────────────
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Name      = "StatusLabel"
+StatusLabel.Size      = UDim2.new(1, 0, 0, 18)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text      = "No target selected"
+StatusLabel.TextColor3 = Color3.fromRGB(150, 150, 200)
+StatusLabel.TextSize  = 12
+StatusLabel.Font      = Enum.Font.Gotham
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.LayoutOrder = 3
+StatusLabel.ZIndex    = 7
+StatusLabel.Parent    = Content
+
+-- ── Lock / Unlock button ──────────────────────────────────────
+makeLabel("CAMERA CONTROL", Content, 4)
+
+local LockBtn = Instance.new("TextButton")
+LockBtn.Name          = "LockBtn"
+LockBtn.Size          = UDim2.new(1, 0, 0, 44)
+LockBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 100)
+LockBtn.TextColor3    = Color3.fromRGB(255, 255, 255)
+LockBtn.Text          = "🔓  Lock Camera"
+LockBtn.TextSize      = 14
+LockBtn.Font          = Enum.Font.GothamBold
+LockBtn.LayoutOrder   = 5
+LockBtn.ZIndex        = 7
+LockBtn.Parent        = Content
+
+local lbCorner = Instance.new("UICorner")
+lbCorner.CornerRadius = UDim.new(0, 10)
+lbCorner.Parent = LockBtn
+
+-- Divider
+local Divider = Instance.new("Frame")
+Divider.Size             = UDim2.new(1, 0, 0, 1)
+Divider.BackgroundColor3 = Color3.fromRGB(40, 44, 80)
+Divider.BorderSizePixel  = 0
+Divider.LayoutOrder      = 6
+Divider.ZIndex           = 6
+Divider.Parent           = Content
+
+-- Current target display
+makeLabel("LOCKED ON", Content, 7)
+
+local TargetDisplay = Instance.new("TextLabel")
+TargetDisplay.Name      = "TargetDisplay"
+TargetDisplay.Size      = UDim2.new(1, 0, 0, 32)
+TargetDisplay.BackgroundColor3 = Color3.fromRGB(20, 20, 38)
+TargetDisplay.TextColor3 = Color3.fromRGB(100, 220, 160)
+TargetDisplay.Text      = "—"
+TargetDisplay.TextSize  = 13
+TargetDisplay.Font      = Enum.Font.GothamBold
+TargetDisplay.LayoutOrder = 8
+TargetDisplay.ZIndex    = 7
+TargetDisplay.Parent    = Content
+
+local tdCorner = Instance.new("UICorner")
+tdCorner.CornerRadius = UDim.new(0, 8)
+tdCorner.Parent = TargetDisplay
+
+-- ============================================================
+--  PLAYER LIST DROPDOWN
+-- ============================================================
+local PlayerListFrame = Instance.new("Frame")
+PlayerListFrame.Name            = "PlayerListFrame"
+PlayerListFrame.Size            = UDim2.new(0, 220, 0, 200)
+PlayerListFrame.Position        = UDim2.new(0.5, -110, 0.5, -100)
+PlayerListFrame.BackgroundColor3 = Color3.fromRGB(16, 16, 28)
+PlayerListFrame.BorderSizePixel  = 0
+PlayerListFrame.Visible          = false
+PlayerListFrame.ZIndex           = 20
+PlayerListFrame.Parent           = ScreenGui
+
+local plfCorner = Instance.new("UICorner")
+plfCorner.CornerRadius = UDim.new(0, 10)
+plfCorner.Parent = PlayerListFrame
+
+local plfStroke = Instance.new("UIStroke")
+plfStroke.Color     = Color3.fromRGB(80, 100, 255)
+plfStroke.Thickness = 1.5
+plfStroke.Parent    = PlayerListFrame
+
+-- Title
+local PLTitle = Instance.new("Frame")
+PLTitle.Size             = UDim2.new(1, 0, 0, 34)
+PLTitle.BackgroundColor3 = Color3.fromRGB(25, 25, 50)
+PLTitle.BorderSizePixel  = 0
+PLTitle.ZIndex           = 21
+PLTitle.Parent           = PlayerListFrame
+
+local pltCorner = Instance.new("UICorner")
+pltCorner.CornerRadius = UDim.new(0, 10)
+pltCorner.Parent = PLTitle
+
+local pltFix = Instance.new("Frame")
+pltFix.Size             = UDim2.new(1, 0, 0, 10)
+pltFix.Position         = UDim2.new(0, 0, 1, -10)
+pltFix.BackgroundColor3 = Color3.fromRGB(25, 25, 50)
+pltFix.BorderSizePixel  = 0
+pltFix.ZIndex           = 21
+pltFix.Parent           = PLTitle
+
+local PLTitleLabel = Instance.new("TextLabel")
+PLTitleLabel.Size      = UDim2.new(1, -36, 1, 0)
+PLTitleLabel.Position  = UDim2.new(0, 10, 0, 0)
+PLTitleLabel.BackgroundTransparency = 1
+PLTitleLabel.Text      = "Select Player"
+PLTitleLabel.TextColor3 = Color3.fromRGB(200, 210, 255)
+PLTitleLabel.TextSize  = 13
+PLTitleLabel.Font      = Enum.Font.GothamBold
+PLTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+PLTitleLabel.ZIndex    = 22
+PLTitleLabel.Parent    = PLTitle
+
+local PLCloseBtn = Instance.new("TextButton")
+PLCloseBtn.Size     = UDim2.new(0, 24, 0, 24)
+PLCloseBtn.Position = UDim2.new(1, -28, 0.5, -12)
+PLCloseBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+PLCloseBtn.Text      = "✕"
+PLCloseBtn.TextColor3 = Color3.fromRGB(255,255,255)
+PLCloseBtn.TextSize  = 11
+PLCloseBtn.Font      = Enum.Font.GothamBold
+PLCloseBtn.ZIndex    = 23
+PLCloseBtn.Parent    = PLTitle
+
+local plcCorner = Instance.new("UICorner")
+plcCorner.CornerRadius = UDim.new(0, 6)
+plcCorner.Parent = PLCloseBtn
+
+-- Scroll frame for the player list
+local PLScroll = Instance.new("ScrollingFrame")
+PLScroll.Size             = UDim2.new(1, -10, 1, -44)
+PLScroll.Position         = UDim2.new(0, 5, 0, 39)
+PLScroll.BackgroundTransparency = 1
+PLScroll.ScrollBarThickness = 3
+PLScroll.ScrollBarImageColor3 = Color3.fromRGB(80, 100, 220)
+PLScroll.CanvasSize       = UDim2.new(0, 0, 0, 0)
+PLScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+PLScroll.ZIndex           = 21
+PLScroll.Parent           = PlayerListFrame
+
+local plScrollLayout = Instance.new("UIListLayout")
+plScrollLayout.SortOrder  = Enum.SortOrder.LayoutOrder
+plScrollLayout.Padding    = UDim.new(0, 4)
+plScrollLayout.Parent     = PLScroll
+
+local plScrollPad = Instance.new("UIPadding")
+plScrollPad.PaddingBottom = UDim.new(0, 4)
+plScrollPad.Parent = PLScroll
+
+makeDraggable(PlayerListFrame, PLTitle)
+
+-- ============================================================
+--  LOGIC
+-- ============================================================
+
+-- Find a player by username (case-insensitive partial match)
+local function findPlayer(name)
+    name = name:lower()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name:lower() == name or p.DisplayName:lower() == name then
+            return p
+        end
+    end
+    -- partial match fallback
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name:lower():find(name, 1, true)
+            or p.DisplayName:lower():find(name, 1, true) then
+            return p
+        end
+    end
+    return nil
+end
+
+-- Get head part safely
+local function getHead(player)
+    local char = player and player.Character
+    if not char then return nil end
+    return char:FindFirstChild("Head")
+end
+
+-- Stop camera lock
+local function stopLock()
+    cameraLocked = false
+    if cameraConnection then
+        cameraConnection:Disconnect()
+        cameraConnection = nil
+    end
+    Camera.CameraType = Enum.CameraType.Custom
+    LockBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 100)
+    LockBtn.Text = "🔓  Lock Camera"
+    TargetDisplay.Text = targetPlayer and ("[ "..targetPlayer.Name.." ]") or "—"
+    TargetDisplay.TextColor3 = Color3.fromRGB(100, 220, 160)
+end
+
+-- Start camera lock on target's head
+local function startLock()
+    if not targetPlayer then
+        StatusLabel.Text = "⚠  No target selected!"
+        StatusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+        return
+    end
+    local head = getHead(targetPlayer)
+    if not head then
+        StatusLabel.Text = "⚠  Target has no character!"
+        StatusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+        return
+    end
+
+    cameraLocked = true
+    Camera.CameraType = Enum.CameraType.Scriptable
+
+    LockBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
+    LockBtn.Text = "🔒  Unlock Camera"
+    TargetDisplay.Text = "🔴 " .. targetPlayer.Name
+    TargetDisplay.TextColor3 = Color3.fromRGB(255, 120, 120)
+    StatusLabel.Text = "Locked → " .. targetPlayer.Name
+    StatusLabel.TextColor3 = Color3.fromRGB(100, 220, 160)
+
+    cameraConnection = RunService.RenderStepped:Connect(function()
+        local h = getHead(targetPlayer)
+        if h then
+            local offset = Vector3.new(0, 0, 6)
+            local lookDir = (Camera.CFrame.Position - h.Position).Unit
+            Camera.CFrame = CFrame.new(h.Position + lookDir * 6, h.Position)
+        else
+            -- character died / respawning
+            stopLock()
+            StatusLabel.Text = "⚠  Target respawned – unlocked"
+            StatusLabel.TextColor3 = Color3.fromRGB(255, 180, 60)
+        end
+    end)
+end
+
+-- Set target player
+local function setTarget(player)
+    if cameraLocked then stopLock() end
+    targetPlayer = player
+    if player then
+        UsernameBox.Text    = player.Name
+        StatusLabel.Text    = "Target: " .. player.Name
+        StatusLabel.TextColor3 = Color3.fromRGB(130, 200, 255)
+        TargetDisplay.Text  = "[ " .. player.Name .. " ]"
+        TargetDisplay.TextColor3 = Color3.fromRGB(100, 220, 160)
+    end
+end
+
+-- Populate and show the player list
+local function showPlayerList()
+    -- clear old buttons
+    for _, child in ipairs(PLScroll:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+
+    local playerList = Players:GetPlayers()
+    for i, p in ipairs(playerList) do
+        if p ~= LocalPlayer then
+            local btn = Instance.new("TextButton")
+            btn.Size             = UDim2.new(1, -4, 0, 32)
+            btn.BackgroundColor3 = Color3.fromRGB(24, 24, 44)
+            btn.TextColor3       = Color3.fromRGB(200, 210, 255)
+            btn.Text             = p.Name .. (p.DisplayName ~= p.Name and ("  ("..p.DisplayName..")") or "")
+            btn.TextSize         = 12
+            btn.Font             = Enum.Font.Gotham
+            btn.TextXAlignment   = Enum.TextXAlignment.Left
+            btn.LayoutOrder      = i
+            btn.ZIndex           = 22
+            btn.Parent           = PLScroll
+
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 7)
+            btnCorner.Parent = btn
+
+            local btnPad = Instance.new("UIPadding")
+            btnPad.PaddingLeft = UDim.new(0, 10)
+            btnPad.Parent = btn
+
+            btn.MouseEnter:Connect(function()
+                TweenService:Create(btn, TweenInfo.new(0.1), {
+                    BackgroundColor3 = Color3.fromRGB(50, 60, 140)
+                }):Play()
+            end)
+            btn.MouseLeave:Connect(function()
+                TweenService:Create(btn, TweenInfo.new(0.1), {
+                    BackgroundColor3 = Color3.fromRGB(24, 24, 44)
+                }):Play()
+            end)
+
+            btn.MouseButton1Click:Connect(function()
+                setTarget(p)
+                PlayerListFrame.Visible = false
+            end)
+        end
+    end
+
+    -- if no other players
+    if #playerList <= 1 then
+        local noOne = Instance.new("TextLabel")
+        noOne.Size      = UDim2.new(1, 0, 0, 32)
+        noOne.BackgroundTransparency = 1
+        noOne.Text      = "No other players in server"
+        noOne.TextColor3 = Color3.fromRGB(120, 120, 160)
+        noOne.TextSize  = 12
+        noOne.Font      = Enum.Font.Gotham
+        noOne.ZIndex    = 22
+        noOne.Parent    = PLScroll
+    end
+
+    PlayerListFrame.Visible = true
+end
+
+-- ============================================================
+--  BUTTON CONNECTIONS
+-- ============================================================
+ToggleButton.MouseButton1Click:Connect(function()
+    local visible = not MainFrame.Visible
+    MainFrame.Visible = visible
+    MainFrame.Size = visible and UDim2.new(0, 300, 0, 340) or UDim2.new(0, 0, 0, 0)
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+end)
+
+PLCloseBtn.MouseButton1Click:Connect(function()
+    PlayerListFrame.Visible = false
+end)
+
+SelectListBtn.MouseButton1Click:Connect(function()
+    showPlayerList()
+end)
+
+LockBtn.MouseButton1Click:Connect(function()
+    if cameraLocked then
+        stopLock()
+    else
+        -- try to resolve typed username first
+        local typed = UsernameBox.Text
+        if typed ~= "" and (targetPlayer == nil or targetPlayer.Name:lower() ~= typed:lower()) then
+            local found = findPlayer(typed)
+            if found then
+                setTarget(found)
+            else
+                StatusLabel.Text = "⚠  Player not found: " .. typed
+                StatusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+                return
+            end
+        end
+        startLock()
+    end
+end)
+
+-- Allow pressing Enter in the username box to confirm
+UsernameBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local found = findPlayer(UsernameBox.Text)
+        if found then
+            setTarget(found)
+        else
+            StatusLabel.Text = "⚠  Player not found"
+            StatusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+        end
+    end
+end)
+
+-- Clean up lock if target leaves
+Players.PlayerRemoving:Connect(function(p)
+    if p == targetPlayer then
+        stopLock()
+        targetPlayer = nil
+        TargetDisplay.Text = "—"
+        StatusLabel.Text = "Target left the game"
+        StatusLabel.TextColor3 = Color3.fromRGB(255, 180, 60)
+    end
+end)
+
+-- ── Hover effects on toggle button ───────────────────────────
+ToggleButton.MouseEnter:Connect(function()
+    TweenService:Create(ToggleButton, TweenInfo.new(0.15), {
+        BackgroundColor3 = Color3.fromRGB(40, 50, 120)
+    }):Play()
+end)
+ToggleButton.MouseLeave:Connect(function()
+    TweenService:Create(ToggleButton, TweenInfo.new(0.15), {
+        BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    }):Play()
+end)
+
+print("[CameraLockGUI] Loaded. Click the 🎯 button to open the panel.")
